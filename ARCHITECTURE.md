@@ -2,156 +2,165 @@
 
 ## Agent design
 
-Two tiers, routed **before** any model is called (`backend/app/routing.py`,
-`agent.run_agent`):
+There are two tiers, and the split happens before any model gets called
+(`backend/app/routing.py`, `agent.run_agent`).
 
-- **Tier1 — Gemini Flash-Lite**, for simple, read-only questions (plain policy/doc lookups,
-  "what does KI-208 say", "list open tickets for ACCT-003"). Only gets document-search and
-  structured-lookup tools — no calculation or action tools exist in its tool set at all.
-- **Tier2 — Claude**, for anything referencing a specific order/ticket ID, a calculation
-  (fee/credit/refund/cancel), an action (escalate/update/create/notify), or a
-  contract/SLA judgment call. Gets the full 12-tool set.
+**Tier1 runs on Gemini Flash-Lite** for simple, read-only questions: plain policy lookups,
+"what does KI-208 say," "list open tickets for ACCT-003." It only gets document-search and
+structured-lookup tools. No calculation tools, no action tools, they're just not in its
+toolset at all.
 
-`routing.classify_tier` is a deterministic keyword/pattern heuristic, not an LLM call —
-consistent with this codebase's general bias toward cheap, testable rules where one is
-good enough (see the BM25 retrieval and rule-based Signals choices below). It's
-deliberately conservative: anything ambiguous falls through to tier2, and if tier1 is
-selected but no `GEMINI_API_KEY` is configured, `run_agent` transparently falls back to
-tier2 rather than failing the request. Tier1's tool set is a hard subset for the same
-reason `calculate_*` tools don't know about contracts (see Tool design below) — the
-*routing* decision is where correctness-sensitive access gets withheld, not a prompt
-instruction either model could ignore.
+**Tier2 runs on Claude** for anything referencing a specific order or ticket ID, a
+calculation (fee, credit, refund, cancellation), an action (escalate, update, create,
+notify), or a judgment call that needs contract/SLA context. It gets the full 12 tools.
 
-Both tiers run a **manual** request/execute/loop cycle (`_run_claude_loop`,
-`_run_gemini_loop` in `backend/app/agent.py`) rather than either SDK's built-in tool-running
-helper, because every tool call needs the caller's resolved access-control `Scope` threaded
-through it, and the three action tools must short-circuit into a pending-confirmation
-record instead of executing — both are simpler to guarantee explicitly than to fit into a
-generic typed-tool abstraction. The two loops share one dispatch table (`_dispatch`) and
-tool implementations — only the request/response shapes differ between the Anthropic and
-google-genai SDKs.
+The classifier itself (`routing.classify_tier`) is a plain keyword/pattern check, not
+another model call. That fits the rest of the codebase pretty well: I lean on cheap,
+testable rules wherever one is good enough instead of reaching for an LLM by default (same
+logic behind the BM25 retrieval choice and the rule-based Signals dashboard, both below).
+It's also deliberately conservative — anything ambiguous falls through to tier2, and if
+tier1 gets picked but there's no `GEMINI_API_KEY` configured, `run_agent` just falls back
+to tier2 quietly instead of erroring out. Tier1's toolset being a hard subset matters for
+the same reason the calculators don't know about contracts (see below): the routing
+decision is where access actually gets withheld, not a prompt telling a model to behave.
 
-The loop (either provider): send the conversation + tool schemas → if the model wants a
-tool, dispatch every call in the turn through `_dispatch`, feed all results back in one
-turn (required for parallel tool calls), loop again (capped at 8 iterations) → return the
-first plain-text response. Every step is recorded into a `trace` (`tool`, `input`,
-`result_summary`) that the API returns alongside the reply and which tier/model handled the
-turn, so the UI can render both without parsing the model's prose.
+Both tiers run their own manual loop (`_run_claude_loop`, `_run_gemini_loop`, both in
+`agent.py`) instead of either SDK's built-in tool-runner helper. Reason: every tool call
+needs the caller's access-control scope threaded through it, and the three action tools
+have to stop short of actually executing. Both of those are much easier to guarantee by
+hand than to bolt onto a generic typed-tool wrapper. The two loops share one dispatch
+table and the same tool implementations underneath — only the request/response shapes
+differ between the Anthropic and google-genai SDKs.
 
-The system prompt (not the tools) carries the source-precedence rule, the escalate-rather-
-than-guess conditions, and the instruction to treat `calculate_*` results as default-SOP-only
-and cross-check the account's contract before finalizing an answer — see "Source
-reliability and conflict handling" below for why this split exists. Tier1 gets a shorter
-variant of the same prompt that additionally tells it plainly to defer (ask for a record ID
-or say it needs full analysis) rather than guess, as a safety net for any query the
-upstream heuristic misclassifies.
+The loop itself, either provider: send the conversation and tool schemas, and if the model
+wants a tool, run every call from that turn through `_dispatch`, feed all the results back
+in a single turn (parallel tool calls need that), loop again, cap it at 8 iterations so it
+can't run away. Each step gets recorded into a trace (tool name, input, a short result
+summary) that comes back with the reply, along with which tier/model handled it, so the UI
+can show that without trying to parse it out of the model's own text.
+
+The system prompt is where the source-precedence rule lives, along with the
+escalate-rather-than-guess conditions and the instruction to treat `calculate_*` results
+as default-policy-only and go check the contract before answering. More on why that split
+exists in the next section. Tier1 gets a shorter version of the same prompt that also
+tells it, plainly, to punt (ask for a record ID, or say it needs the fuller path) rather
+than guess — a safety net for anything the routing heuristic gets wrong.
 
 ## Tool design
 
-Twelve tools across the three required categories (`backend/app/tools/`):
+Twelve tools, four categories, all under `backend/app/tools/`:
 
-1. **Document search/retrieval** — `search_policies_and_contracts(query, account_id?)`.
-   BM25 over the chunked corpus; passing `account_id` boosts that customer's contract and
-   suppresses other customers' contracts (see `retrieval.py`).
-2. **Structured-data lookup** — `get_account`, `list_accounts`, `get_order`, `list_orders`,
+1. **Document search** — `search_policies_and_contracts(query, account_id?)`. BM25 over
+   the chunked corpus. Passing an `account_id` boosts that customer's contract and pushes
+   other customers' contracts down (see `retrieval.py`).
+2. **Structured lookups** — `get_account`, `list_accounts`, `get_order`, `list_orders`,
    `get_ticket`, `list_tickets`. Thin wrappers over `ingestion/structured.py`, which is
-   where account-scope filtering actually happens (see Access control below).
-3. **Calculation** — `calculate_cancellation_fee`, `calculate_service_credit`. Pure functions
-   over one order's fields, applying **only** the default SOP math (no contract knowledge).
-4. **State-changing action** — `create_escalation`, `update_ticket`, `create_follow_up_task`.
-   Mocked: calling one creates a `PendingAction` and returns `awaiting_confirmation`; it
-   never mutates anything itself.
+   where the account-scope filtering actually happens (Access control, below).
+3. **Calculations** — `calculate_cancellation_fee`, `calculate_service_credit`. Plain
+   functions over a single order's fields, applying only the default SOP math. No
+   knowledge of contracts whatsoever.
+4. **Actions** — `create_escalation`, `update_ticket`, `create_follow_up_task`. Mocked:
+   calling one just creates a `PendingAction` and returns `awaiting_confirmation`. Nothing
+   gets mutated by the tool call itself.
 
-**Why calculations know nothing about contracts:** this is the deliberate seam that forces
-the multi-step reasoning the assessment asks for. If `calculate_cancellation_fee` returned
-a final, contract-aware answer, the model could return it verbatim without ever touching
-`search_policies_and_contracts` — exactly the shortcut that produced TKT-450's wrong answer
-in the historical data (Northstar was charged the default ₹250 fee despite its contract's
-unconditional waiver). Splitting the tool boundary here means a correct answer is only
-reachable by calling both tools and reconciling them, which the system prompt explicitly
-instructs.
+The calculators not knowing about contracts is on purpose, and it's probably the single
+most deliberate decision in this codebase. If `calculate_cancellation_fee` returned a
+final, contract-aware number, the model could hand that straight back to the user without
+ever calling `search_policies_and_contracts` — which is exactly the shortcut that produced
+TKT-450's wrong answer in the supplied data (Northstar got charged the default ₹250 fee
+even though its contract waives it outright). Splitting the tool this way means there's no
+path to a correct answer that skips the contract check. The system prompt spells that out
+too, but the tool boundary is what actually forces it.
 
-**Why actions never execute inside the tool call:** "explicit user confirmation before any
-state-changing action" needs to be a real guarantee, not a prompt instruction the model
-could skip under a confidently-phrased request. `create_escalation` (etc.) only stages a
-`PendingAction`; the UI renders a Confirm/Cancel card from the `awaiting_confirmation`
-result, and the mutation only happens inside `POST /api/actions/{id}/confirm` — a plain
-HTTP endpoint gated on an explicit human click that the model has no path to call itself.
+Same logic behind why the action tools don't execute inline. "Confirm before any
+state-changing action" needs to be a real guarantee, not a line in the prompt a
+confidently-worded request could talk the model out of. So `create_escalation` and friends
+only stage a `PendingAction`; the UI shows a Confirm/Cancel card off the
+`awaiting_confirmation` result, and the actual write only happens inside
+`POST /api/actions/{id}/confirm` — an endpoint the model has no way to call itself.
 
 ## Document and structured-data handling
 
-**Documents** (`backend/app/ingestion/docs.py`): each of the 6 supplied PDFs is parsed at
-startup with `pypdf`, not hardcoded. This pack's PDFs extract as ~one token per line (an
-artefact of how they encode text runs), which defeats ordinary line-based
-paragraph/heading detection — the text is whitespace-reflowed first, then split into
-sections on numbered headings (`1. Scope and source precedence`, `2. Severity
-definitions`, ...) found in the reflowed text. Each doc is tagged with an authority tier
-from its filename/status line: `contract` (filename contains "Agreement"), `deprecated`
-(filename or parsed `Status:` says so), `product_doc` (Product Operations Guide), else
-`current_policy`. This is intentionally driven by the same naming convention the supplied
-pack already uses, not by hardcoded per-file logic, so a re-test with edited or additional
-documents in the same shape still ingests and classifies correctly.
+The six PDFs get parsed at startup with `pypdf`, not hardcoded anywhere
+(`ingestion/docs.py`). One thing that took a while to figure out: this particular pack's
+PDFs extract as roughly one token per line, which is an artifact of how the source PDFs
+encode their text runs. That breaks any ordinary line-based heading/paragraph detector, so
+the text gets whitespace-reflowed first and then split on numbered headings ("1. Scope and
+source precedence," "2. Severity definitions," and so on) found in the reflowed text. Each
+chunk gets tagged with an authority tier based on its filename or status line — `contract`
+if the filename has "Agreement" in it, `deprecated` if the filename or the parsed
+`Status:` line says so, `product_doc` for the Product Operations Guide, `current_policy`
+otherwise. That's driven by the naming convention the supplied pack already uses, not by
+special-casing individual files, so a re-test with edited or extra documents in the same
+shape should still classify correctly.
 
-**Structured data** (`backend/app/ingestion/structured.py`): the workbook is loaded once at
-startup with pandas; the snapshot time is parsed from the `README` sheet and cached
-(`config.SNAPSHOT.now`) as the reference "now" for every time-based calculation instead of
-the real wall clock. Every read helper takes an explicit `scope` and filters before
-returning anything — see Access control.
+The workbook loads once at startup via pandas (`ingestion/structured.py`). The snapshot
+time gets parsed out of the README sheet and cached as the app's notion of "now"
+(`config.SNAPSHOT.now`) so every time-based calculation uses that instead of the real
+clock. Every read function takes an explicit scope argument and filters before it returns
+anything — details in Access control below.
 
 ## Source reliability and conflict handling
 
-Fixed precedence, stated once in the system prompt and reflected in each retrieval hit's
-`authority_tier`: **signed contract > current policy/SOP > current product docs >
-historical ticket resolutions (context only, may be wrong) > deprecated (never
-authoritative)**. Three concrete mechanisms enforce this rather than just asserting it:
+The precedence is fixed and stated once, in the system prompt, and it's also reflected in
+every retrieval hit's `authority_tier`: signed contract beats current policy/SOP, which
+beats current product docs, which beats historical ticket resolutions (context only, might
+be wrong), which beats a deprecated document (never authoritative, full stop). Three
+things actually enforce that instead of just asserting it:
 
-- `retrieval.py` scores deprecated chunks with a heavy penalty (-5) and contract/current-
-  policy chunks with a bonus, so a deprecated match essentially never outranks a current
-  one for the same query — but is still retrievable if a user explicitly asks about old
-  policy (tested in `test_retrieval.py`).
-- `structured_lookup.py` labels every closed ticket's `historical_resolution` field with an
-  explicit `historical_resolution_warning` on every read, so the model can't mistake a past
-  (possibly wrong) agent reply for policy — TKT-450 and TKT-451 in the supplied data are
-  both wrong in exactly this way, and this label plus the system prompt's instruction is
-  what keeps the agent from repeating them.
-- `calculate_*` tools' `requires_contract_check: true` field plus the system prompt jointly
-  force a second lookup before the model finalizes a fee/credit answer.
+- `retrieval.py` scores deprecated chunks with a heavy penalty and gives contract/current-
+  policy chunks a bonus, so a deprecated match basically never outranks a current one for
+  the same query. It's still retrievable if someone explicitly asks about old policy —
+  `test_retrieval.py` checks both directions.
+- `structured_lookup.py` tags every closed ticket's `historical_resolution` field with an
+  explicit warning on every single read, so the model can't mistake what a past agent said
+  for actual policy. TKT-450 and TKT-451 in the supplied data are both wrong in exactly
+  this way, and that label plus the system prompt instruction is what keeps the agent from
+  repeating them.
+- The `calculate_*` tools return a `requires_contract_check: true` field, and the system
+  prompt backs that up, so there are two independent nudges toward a second lookup before
+  the model finalizes a number.
 
 ## Access control
 
-Enforced in the data layer (`ingestion/structured.py`), not the prompt: every lookup
-function takes the caller's resolved `Scope` (from `auth.py`, itself resolved from a mock
-`X-User-Id` header via `data/users.json`) and filters *before* returning anything — an
-out-of-scope `account_id` comes back as `{"error": "not_authorised"}`, not a silently
-empty or filtered result the model could paper over. `test_access_control.py` exercises
-this directly against the tool functions (not just through the LLM), so the guarantee
-holds even if the model never calls the right tool or misbehaves.
+This lives in the data layer (`ingestion/structured.py`), not the prompt. Every lookup
+function takes the caller's resolved `Scope` — resolved by `auth.py` from a mock
+`X-User-Id` header against `data/users.json` — and filters before returning anything at
+all. An out-of-scope account comes back as `{"error": "not_authorised"}`, not a quietly
+empty result the model could paper over or misinterpret. `test_access_control.py` calls
+the tool functions directly rather than going through the LLM, so the guarantee holds even
+if a model somehow calls the wrong tool or misbehaves.
 
-## Major technical trade-offs
+## Trade-offs worth calling out
 
-- **BM25 over embeddings.** The corpus is 6 short documents; a lexical index finds the
-  right section reliably without an embeddings API dependency or cost, and its ranking is
-  simple to unit test deterministically. First thing to swap if the doc set grows.
-- **Manual tool loop over the SDK's beta tool runner.** Needed per-call access to the
-  caller's `Scope` and the pending-confirmation short-circuit for action tools; a manual
-  loop made both straightforward without fighting a generic typed-tool abstraction.
-- **Synchronous request/response per chat turn**, with the tool trace returned as one JSON
-  payload, instead of token streaming. Simpler and reliable for this scope; streaming is
-  listed as a near-term follow-up in PRODUCT.md.
-- **Contract SLA overrides for the Signals dashboard are a small structured table**
-  (`signals.py::CONTRACT_SLA_MINUTES`), transcribed from the two supplied contracts,
-  rather than re-parsed from PDF prose on every request. This keeps the dashboard fast and
-  deterministic; the chat agent itself still resolves SLA questions through the real
-  document-search path, so this simplification only affects the proactive-detection view,
-  not the core Q&A the minimum requirements grade. "Business hours/days" are treated as
-  flat elapsed time in the dashboard (no business calendar) for the same reason.
-- **Vanilla HTML/JS frontend, no build step.** Trivial to clone-and-run for a reviewer and
-  to host as a single service alongside the API.
-- **Upfront deterministic routing over a runtime "try cheap, escalate on low confidence"
-  handoff.** A confidence-based handoff (let Gemini attempt everything, escalate to Claude
-  when it's unsure) would use tier1 for more queries, but it means a financial or
-  access-control-sensitive answer could still originate from the cheaper model if it
-  sounds confident and is wrong — exactly the failure mode PRODUCT.md's "trust and
-  reliability" discussion is about. Deciding tool access *before* generation, from the
-  question alone, is a stronger and more testable guarantee at the cost of being less
-  adaptive; `test_routing.py` pins the classification boundary.
+**BM25 instead of embeddings.** Six short documents is small enough that a lexical index
+finds the right section reliably, with no embeddings API dependency and a ranking that's
+trivial to unit-test deterministically. If the document set grows, this is the first thing
+I'd swap.
+
+**A manual tool loop instead of the SDK's beta tool runner.** Needed per-call access to
+the caller's scope, plus the pending-confirmation short-circuit for action tools. A manual
+loop made both of those straightforward instead of fighting a generic typed-tool wrapper.
+
+**Synchronous request/response per turn**, with the trace returned as one JSON blob,
+rather than streaming. Simpler and more reliable at this scope. Streaming is on the
+near-term list in PRODUCT.md.
+
+**Contract SLA overrides in the Signals dashboard are a small hardcoded table**
+(`signals.py::CONTRACT_SLA_MINUTES`), not re-parsed from the contract PDFs on every
+request. Keeps the dashboard fast and deterministic. The chat agent itself still resolves
+SLA questions through real document search, so this shortcut only touches the
+proactive-detection view, not the core Q&A the assessment actually grades. "Business
+hours/days" are treated as flat elapsed time in the dashboard for the same reason — no
+business calendar yet.
+
+**Plain HTML/JS frontend, no build step.** Easy for a reviewer to clone and run, easy to
+host as one service next to the API.
+
+**Deciding tool access up front instead of "try Gemini, escalate on low confidence."** A
+confidence-based handoff would send more traffic to the cheaper model, but it also means a
+financial or access-control-sensitive answer could still come out of the cheaper model if
+it sounds confident and happens to be wrong — which is the exact failure mode the trust
+section of PRODUCT.md is about. Deciding what a model is even allowed to touch, from the
+question alone, before it generates anything, is the stronger guarantee, even if it's less
+adaptive. `test_routing.py` pins where that line sits.

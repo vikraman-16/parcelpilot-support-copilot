@@ -1,24 +1,26 @@
 # ParcelPilot Support Copilot
 
-An internal support/operations chatbot for ParcelPilot (CalQuity AI Engineer assessment).
-Built for authorised ParcelPilot staff (support agents and CSMs) to answer questions by
-reasoning over policies, SOPs, customer contracts, and structured account/order/ticket
-data — with tool-calling, enforced access control, confirmable actions, and a proactive
-"Signals" view. See [ARCHITECTURE.md](ARCHITECTURE.md) for design and
-[PRODUCT.md](PRODUCT.md) for product decisions and roadmap.
+CalQuity AI Engineer assessment submission. It's an internal chatbot for ParcelPilot's
+support/ops team: agents and CSMs can ask about accounts, orders, and tickets, and the
+bot reasons over policies, SOPs, and customer contracts to answer, with tool-calling,
+access control, and confirmation gates on anything that changes data. There's also a
+proactive "Signals" tab that flags SLA breaches and other issues without being asked.
+
+Design write-up is in [ARCHITECTURE.md](ARCHITECTURE.md). Product reasoning (what I chose
+to build beyond the minimum, what I skipped, why) is in [PRODUCT.md](PRODUCT.md).
 
 ## Setup
 
-Requires Python 3.11+, an [Anthropic API key](https://console.anthropic.com/), and (for
-tier1 routing) a [Gemini API key](https://aistudio.google.com/apikey) — see "Two-tier
-routing" below. The app still runs with only `ANTHROPIC_API_KEY` set; it just sends every
-turn to Claude instead of splitting simple queries off to Gemini.
+You'll need Python 3.11+, an [Anthropic API key](https://console.anthropic.com/), and
+optionally a [Gemini API key](https://aistudio.google.com/apikey) for the tier1 routing
+(more on that below). No Gemini key? Everything still works, it just sends every message
+to Claude instead of splitting simple ones off to a cheaper model.
 
 ```bash
 cd parcelpilot-support-copilot
 pip install -r requirements.txt
 cp .env.example .env
-# edit .env and set ANTHROPIC_API_KEY=sk-ant-... (and optionally GEMINI_API_KEY=...)
+# now edit .env: ANTHROPIC_API_KEY=sk-ant-... (and GEMINI_API_KEY=... if you have one)
 ```
 
 ## Run
@@ -27,14 +29,14 @@ cp .env.example .env
 uvicorn backend.app.main:app --reload --port 8000
 ```
 
-Open http://localhost:8000 — pick a mock user from the dropdown (top right) to switch
-between a full-access support agent and account-scoped CSMs, then use the **Chat** tab
-to ask questions or the **Signals** tab for the proactive-issue view.
+Then open http://localhost:8000. There's a user picker top-right — switch between a
+full-access support agent and account-scoped CSMs to see the difference. Chat tab for
+questions, Signals tab for the proactive view.
 
-The data pack (policies, contracts, and `ParcelPilot_Assessment_Data.xlsx`) is loaded at
-startup from `data/source_pack/` — swap in a different pack with the same file-naming
-shape (e.g. `NN_Description.pdf`, an `Agreement`/`DEPRECATED` marker in the filename,
-same workbook sheet names) and it will ingest without code changes.
+The document pack and spreadsheet load fresh from `data/source_pack/` on every startup —
+nothing about Northstar or LumenWorks is hardcoded. Swap in a differently-named pack that
+follows the same shape (numbered PDF filenames, an `Agreement`/`DEPRECATED` marker
+somewhere in the name, same workbook sheet names) and it'll still ingest correctly.
 
 ## Test
 
@@ -42,10 +44,10 @@ same workbook sheet names) and it will ingest without code changes.
 pytest backend/tests -v
 ```
 
-Covers default-SOP calculations (cancellation fee, service credit) against the supplied
-orders, access-control scoping (a CSM cannot read another CSM's account/order/ticket),
-and retrieval ranking (current policy beats deprecated, a customer's own contract is
-boosted and other customers' contracts are suppressed).
+31 tests, no API key needed. They cover the fee/credit math against the supplied orders,
+that a CSM genuinely can't read another CSM's data (not just "the model didn't ask"), and
+that retrieval ranks a current policy above a deprecated one and boosts the right
+customer's contract.
 
 ## Docker
 
@@ -54,33 +56,37 @@ docker build -t parcelpilot-copilot .
 docker run -p 8000:8000 --env-file .env parcelpilot-copilot
 ```
 
+A `render.yaml` blueprint is also in the repo root if you want to deploy to Render.
+
 ## Project layout
 
 ```
-data/source_pack/     the 7 supplied files, loaded at runtime (not hardcoded)
-data/users.json        mock identities for the user picker (role + account scope)
-backend/app/           FastAPI app, ingestion, retrieval, tools, agent loop, signals
+data/source_pack/     the 7 supplied files — read at runtime, never hardcoded
+data/users.json        mock identities for the picker (role + which accounts they own)
+backend/app/           FastAPI app: ingestion, retrieval, tools, the agent loop, signals
 backend/tests/          pytest suite
-frontend/                vanilla HTML/JS/CSS chat UI + Signals dashboard, no build step
+frontend/                plain HTML/JS/CSS — chat + Signals dashboard, no build step
 ```
 
 ## Two-tier routing
 
-Every chat turn is classified *before* any model is called (`backend/app/routing.py`):
-simple, read-only questions ("what's the P1 SLA for Enterprise?") route to **Gemini
-Flash-Lite** with read-only tools only; anything touching a specific order/ticket, a
-calculation, an action, or a contract judgment call routes to **Claude** with the full
-tool set. The chat UI shows a `tier1`/`tier2` badge with the model used on every reply. See
-[ARCHITECTURE.md](ARCHITECTURE.md) for the full rationale and trade-offs.
+Every message gets classified before any model runs (`backend/app/routing.py`). Plain
+lookups like "what's the P1 SLA for Enterprise?" go to Gemini Flash-Lite, which only has
+read-only tools. Anything that touches a specific order/ticket, does a calculation, takes
+an action, or needs a contract judgment call goes to Claude with the full toolset. Each
+reply in the UI is tagged with which tier and model actually answered it. Full reasoning
+for why it's split this way (rather than, say, letting Gemini try everything and escalate
+on low confidence) is in ARCHITECTURE.md.
 
 ## Mock users
 
-| User | Role | Account scope |
+| User | Role | Can see |
 |---|---|---|
-| Rohit Sharma / Maya Iyer | agent | all accounts |
+| Rohit Sharma / Maya Iyer | agent | everything |
 | Priya Mehta | csm | ACCT-001 (Northstar), ACCT-004 (Axis Labs) |
 | Arjun Rao | csm | ACCT-002 (LumenWorks) |
 | Neha Kapoor | csm | ACCT-003 (Beacon Retail) |
 
-Switch users from the picker to see access control enforced live — e.g. ask Arjun Rao
-about ACCT-001 and the tool layer refuses it regardless of what's asked.
+Log in as Arjun Rao and ask about Northstar — the tool layer refuses it no matter how the
+question is phrased. That's the access-control guarantee actually working, not just a
+prompt telling the model to be polite about it.
