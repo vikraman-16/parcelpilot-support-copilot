@@ -1,5 +1,12 @@
-"""Anthropic tool-use JSON schemas. Kept separate from the dispatch/execution
-logic in agent.py so the contract the model sees is easy to review on its own.
+"""Tool JSON schemas, shared between the Claude (Anthropic) and Gemini
+(google-genai) loops in agent.py -- both accept a plain JSON-Schema
+`input_schema`/`parameters_json_schema`, so one definition list serves both
+providers. Kept separate from dispatch/execution logic so the contract each
+model sees is easy to review on its own.
+
+TOOLS is the full set (tier2 / Claude). TIER1_TOOLS is the read-only subset
+offered to tier1 / Gemini -- see routing.py for why calculation and action
+tools are withheld there rather than relied upon to go unused.
 """
 
 TOOLS = [
@@ -152,3 +159,17 @@ TOOLS = [
         },
     },
 ]
+
+# Read-only subset for tier1 (Gemini): document search + structured lookups
+# only. No calculate_* or action tools -- a tier1 turn simply cannot reach
+# them, regardless of what the model decides to try.
+_TIER1_TOOL_NAMES = {
+    "search_policies_and_contracts",
+    "get_account",
+    "list_accounts",
+    "get_order",
+    "list_orders",
+    "get_ticket",
+    "list_tickets",
+}
+TIER1_TOOLS = [t for t in TOOLS if t["name"] in _TIER1_TOOL_NAMES]

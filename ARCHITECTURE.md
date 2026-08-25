@@ -2,25 +2,49 @@
 
 ## Agent design
 
-A single internal-facing agent (Claude, tool-calling) drives the chat. It runs a **manual**
-request/execute/loop cycle (`backend/app/agent.py`) rather than the SDK's beta tool
-runner, because every tool call needs the caller's resolved access-control `Scope`
-threaded through it, and the three action tools must short-circuit into a
-pending-confirmation record instead of executing — both are simpler to guarantee
-explicitly than to fit into a generic typed-tool runner.
+Two tiers, routed **before** any model is called (`backend/app/routing.py`,
+`agent.run_agent`):
 
-The loop: send the conversation + tool schemas → if `stop_reason == "tool_use"`, dispatch
-every tool call in the response through a single table (`_dispatch`), append all
-`tool_result` blocks in one user turn (required for parallel tool calls), loop again
-(capped at 8 iterations to avoid runaway loops) → return the first plain-text response.
-Every step is recorded into a `trace` (`tool`, `input`, `result_summary`) that the API
-returns alongside the reply, so the UI can render which tool fired without parsing the
-model's prose.
+- **Tier1 — Gemini Flash-Lite**, for simple, read-only questions (plain policy/doc lookups,
+  "what does KI-208 say", "list open tickets for ACCT-003"). Only gets document-search and
+  structured-lookup tools — no calculation or action tools exist in its tool set at all.
+- **Tier2 — Claude**, for anything referencing a specific order/ticket ID, a calculation
+  (fee/credit/refund/cancel), an action (escalate/update/create/notify), or a
+  contract/SLA judgment call. Gets the full 12-tool set.
+
+`routing.classify_tier` is a deterministic keyword/pattern heuristic, not an LLM call —
+consistent with this codebase's general bias toward cheap, testable rules where one is
+good enough (see the BM25 retrieval and rule-based Signals choices below). It's
+deliberately conservative: anything ambiguous falls through to tier2, and if tier1 is
+selected but no `GEMINI_API_KEY` is configured, `run_agent` transparently falls back to
+tier2 rather than failing the request. Tier1's tool set is a hard subset for the same
+reason `calculate_*` tools don't know about contracts (see Tool design below) — the
+*routing* decision is where correctness-sensitive access gets withheld, not a prompt
+instruction either model could ignore.
+
+Both tiers run a **manual** request/execute/loop cycle (`_run_claude_loop`,
+`_run_gemini_loop` in `backend/app/agent.py`) rather than either SDK's built-in tool-running
+helper, because every tool call needs the caller's resolved access-control `Scope` threaded
+through it, and the three action tools must short-circuit into a pending-confirmation
+record instead of executing — both are simpler to guarantee explicitly than to fit into a
+generic typed-tool abstraction. The two loops share one dispatch table (`_dispatch`) and
+tool implementations — only the request/response shapes differ between the Anthropic and
+google-genai SDKs.
+
+The loop (either provider): send the conversation + tool schemas → if the model wants a
+tool, dispatch every call in the turn through `_dispatch`, feed all results back in one
+turn (required for parallel tool calls), loop again (capped at 8 iterations) → return the
+first plain-text response. Every step is recorded into a `trace` (`tool`, `input`,
+`result_summary`) that the API returns alongside the reply and which tier/model handled the
+turn, so the UI can render both without parsing the model's prose.
 
 The system prompt (not the tools) carries the source-precedence rule, the escalate-rather-
 than-guess conditions, and the instruction to treat `calculate_*` results as default-SOP-only
 and cross-check the account's contract before finalizing an answer — see "Source
-reliability and conflict handling" below for why this split exists.
+reliability and conflict handling" below for why this split exists. Tier1 gets a shorter
+variant of the same prompt that additionally tells it plainly to defer (ask for a record ID
+or say it needs full analysis) rather than guess, as a safety net for any query the
+upstream heuristic misclassifies.
 
 ## Tool design
 
@@ -123,3 +147,11 @@ holds even if the model never calls the right tool or misbehaves.
   flat elapsed time in the dashboard (no business calendar) for the same reason.
 - **Vanilla HTML/JS frontend, no build step.** Trivial to clone-and-run for a reviewer and
   to host as a single service alongside the API.
+- **Upfront deterministic routing over a runtime "try cheap, escalate on low confidence"
+  handoff.** A confidence-based handoff (let Gemini attempt everything, escalate to Claude
+  when it's unsure) would use tier1 for more queries, but it means a financial or
+  access-control-sensitive answer could still originate from the cheaper model if it
+  sounds confident and is wrong — exactly the failure mode PRODUCT.md's "trust and
+  reliability" discussion is about. Deciding tool access *before* generation, from the
+  question alone, is a stronger and more testable guarantee at the cost of being less
+  adaptive; `test_routing.py` pins the classification boundary.

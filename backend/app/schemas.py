@@ -25,6 +25,9 @@ class ChatResponse(BaseModel):
     reply: str
     trace: list[TraceStepOut]
     pending_actions: list[dict]
+    tier: str
+    model: str
+    routing_note: str = ""
 
 
 class ActionConfirmResponse(BaseModel):

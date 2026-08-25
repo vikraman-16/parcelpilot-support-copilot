@@ -55,6 +55,14 @@ function addSystemNote(text) {
   addMessage("system", text);
 }
 
+function renderTierBadge(container, data) {
+  const badge = document.createElement("div");
+  badge.className = `tier-badge ${data.tier}`;
+  badge.textContent = data.tier === "tier1" ? `⚡ tier1 · ${data.model}` : `🧠 tier2 · ${data.model}`;
+  if (data.routing_note) badge.title = data.routing_note;
+  container.appendChild(badge);
+}
+
 function renderTrace(container, trace) {
   if (!trace || trace.length === 0) return;
   const wrap = document.createElement("div");
@@ -135,7 +143,9 @@ el.form.addEventListener("submit", async (e) => {
     }
 
     const replyDiv = addMessage("assistant", data.reply);
+    renderTierBadge(replyDiv, data);
     renderTrace(replyDiv, data.trace);
+    if (data.routing_note) addSystemNote(`ℹ️ ${data.routing_note}`);
     renderPendingActions(data.pending_actions || []);
 
     state.history.push({ role: "user", content: text });

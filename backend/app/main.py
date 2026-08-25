@@ -77,6 +77,9 @@ def api_chat(req: ChatRequest, scope: Scope = Depends(require_scope)):
         reply=result.reply,
         trace=[{"tool": t.tool, "input": to_json_safe(t.input), "result_summary": t.result_summary} for t in result.trace],
         pending_actions=to_json_safe(result.pending_actions),
+        tier=result.tier,
+        model=result.model,
+        routing_note=result.routing_note,
     )
 
 

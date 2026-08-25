@@ -9,13 +9,16 @@ data — with tool-calling, enforced access control, confirmable actions, and a 
 
 ## Setup
 
-Requires Python 3.11+ and an [Anthropic API key](https://console.anthropic.com/).
+Requires Python 3.11+, an [Anthropic API key](https://console.anthropic.com/), and (for
+tier1 routing) a [Gemini API key](https://aistudio.google.com/apikey) — see "Two-tier
+routing" below. The app still runs with only `ANTHROPIC_API_KEY` set; it just sends every
+turn to Claude instead of splitting simple queries off to Gemini.
 
 ```bash
 cd parcelpilot-support-copilot
 pip install -r requirements.txt
 cp .env.example .env
-# edit .env and set ANTHROPIC_API_KEY=sk-ant-...
+# edit .env and set ANTHROPIC_API_KEY=sk-ant-... (and optionally GEMINI_API_KEY=...)
 ```
 
 ## Run
@@ -60,6 +63,15 @@ backend/app/           FastAPI app, ingestion, retrieval, tools, agent loop, sig
 backend/tests/          pytest suite
 frontend/                vanilla HTML/JS/CSS chat UI + Signals dashboard, no build step
 ```
+
+## Two-tier routing
+
+Every chat turn is classified *before* any model is called (`backend/app/routing.py`):
+simple, read-only questions ("what's the P1 SLA for Enterprise?") route to **Gemini
+Flash-Lite** with read-only tools only; anything touching a specific order/ticket, a
+calculation, an action, or a contract judgment call routes to **Claude** with the full
+tool set. The chat UI shows a `tier1`/`tier2` badge with the model used on every reply. See
+[ARCHITECTURE.md](ARCHITECTURE.md) for the full rationale and trade-offs.
 
 ## Mock users
 
