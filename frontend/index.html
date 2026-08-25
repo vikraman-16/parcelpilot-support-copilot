@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ParcelPilot Support Copilot</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">📦 ParcelPilot <span>Support Copilot</span></div>
+    <div class="user-switcher">
+      <label for="user-select">Signed in as</label>
+      <select id="user-select"></select>
+      <span id="snapshot-time" class="snapshot"></span>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab-btn active" data-tab="chat">Chat</button>
+    <button class="tab-btn" data-tab="signals">Signals</button>
+  </nav>
+
+  <main>
+    <section id="tab-chat" class="tab-panel active">
+      <div id="messages" class="messages"></div>
+      <form id="chat-form" class="chat-form">
+        <input id="chat-input" type="text" placeholder="Ask about an order, ticket, policy, or account..." autocomplete="off" />
+        <button type="submit">Send</button>
+      </form>
+      <div class="hint">Try: "Can Northstar cancel ORD-1001 without a cancellation fee?" or "A pickup is three hours late because of carrier fault, should I get a service credit?"</div>
+    </section>
+
+    <section id="tab-signals" class="tab-panel">
+      <div class="signals-header">
+        <h2>Proactive Signals</h2>
+        <button id="refresh-signals">Refresh</button>
+      </div>
+      <div id="signals-list" class="signals-list"></div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

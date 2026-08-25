@@ -1,0 +1,40 @@
+{
+  "_comment": "Mock identity directory for the internal support/ops chatbot. `account_scope: null` means unrestricted (all accounts). csm users are scoped to the accounts they own (matched against accounts.csm in the workbook).",
+  "users": [
+    {
+      "id": "rohit",
+      "name": "Rohit Sharma",
+      "title": "Support Agent",
+      "role": "agent",
+      "account_scope": null
+    },
+    {
+      "id": "maya",
+      "name": "Maya Iyer",
+      "title": "Support Agent",
+      "role": "agent",
+      "account_scope": null
+    },
+    {
+      "id": "priya.mehta",
+      "name": "Priya Mehta",
+      "title": "Customer Success Manager",
+      "role": "csm",
+      "account_scope": ["ACCT-001", "ACCT-004"]
+    },
+    {
+      "id": "arjun.rao",
+      "name": "Arjun Rao",
+      "title": "Customer Success Manager",
+      "role": "csm",
+      "account_scope": ["ACCT-002"]
+    },
+    {
+      "id": "neha.kapoor",
+      "name": "Neha Kapoor",
+      "title": "Customer Success Manager",
+      "role": "csm",
+      "account_scope": ["ACCT-003"]
+    }
+  ]
+}
