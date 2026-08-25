@@ -134,8 +134,15 @@ el.form.addEventListener("submit", async (e) => {
       headers: apiHeaders(),
       body: JSON.stringify({ history: state.history, message: text }),
     });
-    const data = await res.json();
     thinking.remove();
+
+    let data;
+    try {
+      data = await res.json();
+    } catch {
+      addSystemNote(`Error: server returned an unreadable response (HTTP ${res.status}).`);
+      return;
+    }
 
     if (!res.ok) {
       addSystemNote(`Error: ${data.detail || "request failed"}`);

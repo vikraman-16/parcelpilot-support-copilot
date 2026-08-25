@@ -31,7 +31,7 @@ CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-opus-5")
 # Tier-1 (simple, read-only queries) routes to Gemini Flash-Lite instead of
 # Claude -- see routing.py for the classifier and agent.py for the two loops.
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash-lite")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
 IST = ZoneInfo("Asia/Kolkata")
 

@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 
+import anthropic
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from google.genai import errors as genai_errors
 
 from . import config
 from .agent import AgentContext, run_agent
@@ -72,7 +74,15 @@ def api_chat(req: ChatRequest, scope: Scope = Depends(require_scope)):
     ctx: AgentContext = get_ctx()
     conversation = [{"role": t.role, "content": t.content} for t in req.history]
     conversation.append({"role": "user", "content": req.message})
-    result = run_agent(ctx, scope, conversation)
+    try:
+        result = run_agent(ctx, scope, conversation)
+    except anthropic.APIStatusError as exc:
+        # e.g. insufficient credit balance, invalid key, rate limit -- surface
+        # the provider's own message rather than a bare 500 the frontend
+        # can't render.
+        raise HTTPException(status_code=502, detail=f"Claude API error: {exc.message}") from exc
+    except genai_errors.APIError as exc:
+        raise HTTPException(status_code=502, detail=f"Gemini API error: {exc.message}") from exc
     return ChatResponse(
         reply=result.reply,
         trace=[{"tool": t.tool, "input": to_json_safe(t.input), "result_summary": t.result_summary} for t in result.trace],
