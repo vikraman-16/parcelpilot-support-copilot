@@ -1,18 +1,18 @@
-"""Loads and chunks the PDF document corpus (policies, SOP, product guide,
-customer agreements) at runtime, and tags each chunk with an authority tier.
+"""Parses the PDFs at runtime and tags each chunk with an authority tier.
 
-Authority tiers (lower = more authoritative; mirrors the precedence stated in
-01_Support_Policy_v3 section 1 and 03_Cancellation_SOP section 3):
   1 = contract      signed per-account agreement
   2 = current_policy current support policy / SOP
   3 = product_doc    current product/operations documentation
-  4 = deprecated     superseded, must never be used as current guidance
+  4 = deprecated     superseded, never current guidance
 
-Nothing here is hardcoded to the specific example documents beyond the naming
-convention already used by the supplied pack (filenames containing "Agreement",
-"DEPRECATED", "Product_Operations"); status/effective-date are parsed from each
-document's own header text, so a re-test with edited or additional documents in
-the same shape still ingests correctly.
+(ranking mirrors what 01_Support_Policy_v3 section 1 and 03_Cancellation_SOP
+section 3 actually say about precedence)
+
+Tier comes from the filename convention the pack already uses ("Agreement",
+"DEPRECATED", "Product_Operations"), not a hardcoded per-file lookup, and
+status/effective-date get parsed out of each doc's own header. Swap in edited
+or extra documents in the same shape and this should still classify them
+right.
 """
 from __future__ import annotations
 
@@ -68,10 +68,10 @@ def _extract_text(pdf_path: Path) -> str:
 
 
 def _reflow(text: str) -> str:
-    """pypdf's layout extraction on this pack emits ~one token per line
-    (an artefact of how these PDFs encode text runs), which defeats any
-    line-based heading/paragraph heuristic. Collapse all whitespace/newlines
-    into single spaces so downstream regexes see normal prose."""
+    """pypdf spits these particular PDFs out as roughly one word per line --
+    something about how they encode text runs. Any line-based heading
+    detector chokes on that, so just collapse everything to single spaces
+    and let the regexes below work on normal-looking prose instead."""
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -86,19 +86,15 @@ def _classify_tier(filename: str, parsed_status: Optional[str]) -> str:
     return TIER_CURRENT_POLICY
 
 
-# Matches numbered-section boundaries ("1. Scope and source precedence...") in
-# the reflowed text. Deliberately does NOT try to isolate just the heading
-# words -- after whitespace-reflow there is no reliable delimiter between a
-# short heading and the body text that follows it on the same "line". Used
-# only to find split *positions*; see load_documents for how sections are cut.
+# Finds where a numbered section starts ("1. Scope and source precedence").
+# Just the split point, not the heading text -- after reflowing there's no
+# clean edge between a short heading and the sentence that follows it.
 _SECTION_BOUNDARY_RE = re.compile(r"(?<![0-9.])[0-9]{1,2}\.\s+(?=[A-Z])")
 
 
 def _split_sections(reflowed_text: str) -> list[str]:
-    """Split reflowed doc text into section bodies at numbered-heading
-    boundaries (e.g. "1. Scope...", "2. Severity..."). Falls back to the
-    whole text as one section if no numbered headings are found -- these are
-    short one-page documents, so a single chunk is still a reasonable unit."""
+    """Cut at numbered headings. No headings found? These are one-pagers,
+    so falling back to the whole doc as a single chunk is fine."""
     starts = [m.start() for m in _SECTION_BOUNDARY_RE.finditer(reflowed_text)]
     if not starts:
         return [reflowed_text]

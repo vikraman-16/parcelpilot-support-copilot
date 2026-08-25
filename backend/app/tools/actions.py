@@ -1,17 +1,15 @@
-"""State-changing action tools: create_escalation, update_ticket,
-create_follow_up_task.
+"""create_escalation, update_ticket, create_follow_up_task.
 
-None of these execute immediately. Calling one creates a `PendingAction` and
-returns `awaiting_confirmation` to the model, which must relay that to the user
-in its reply. The action only actually runs when the user clicks Confirm in the
-UI, which hits POST /api/actions/{id}/confirm -- a plain HTTP endpoint gated on
-an explicit human click, not on anything the model decides. That's what makes
-"confirmation before actions" a real backend guarantee instead of a prompt
-instruction the model could skip under pressure.
+Calling any of these doesn't execute anything -- it just creates a
+`PendingAction` and hands back `awaiting_confirmation`, which the model is
+supposed to relay to the user. The actual write only happens when someone
+clicks Confirm in the UI and that hits POST /api/actions/{id}/confirm, a
+plain endpoint gated on a human click. Model has no way around it, which is
+the whole point of putting this here instead of in a prompt instruction.
 
-Actions are mocked: "executing" one appends a line to data/actions_log.jsonl
-and, for update_ticket, mutates the in-memory tickets DataFrame so the effect
-is visible for the rest of the session.
+Mocked beyond that: "executing" an action appends a line to
+data/actions_log.jsonl, and update_ticket also pokes the in-memory tickets
+DataFrame so the change is visible for the rest of the session.
 """
 from __future__ import annotations
 

@@ -1,19 +1,11 @@
-"""Two-tier tool-calling agent for the internal ParcelPilot support/ops chatbot.
+"""The two-tier agent. Tier1 (Gemini Flash-Lite) gets doc-search and
+structured-lookup tools only. Tier2 (Claude) gets all 12. routing.py decides
+which tier a turn gets before either model is touched.
 
-Tier1 (simple, read-only questions) runs on Gemini Flash-Lite with only
-document-search and structured-lookup tools. Tier2 (anything needing a
-calculation, an action, or reasoning tied to a specific order/ticket/contract)
-runs on Claude with the full tool set. routing.classify_tier decides which
-tier a turn gets *before* any model is called -- see routing.py for why, and
-tools/definitions.py for why tier1's tool set is a strict subset rather than
-a trust-the-prompt restriction.
-
-Both loops are manual (not the Anthropic SDK's beta tool runner, not
-google-genai's automatic function calling): each tool call needs the caller's
-resolved access-control Scope threaded through it, and state-changing tools
-must short-circuit into a pending-confirmation record rather than actually
-running -- both are easier to guarantee with an explicit dispatch table than
-with either SDK's generic typed-tool abstraction.
+Both loops here are hand-rolled -- not the Anthropic tool runner, not
+google-genai's auto function calling. Every call needs the caller's Scope
+threaded through it, and the action tools have to stop short of executing.
+Simpler to just write the loop than fight a generic wrapper into doing that.
 """
 from __future__ import annotations
 
@@ -318,11 +310,10 @@ def _run_gemini_loop(ctx: AgentContext, scope: Scope, conversation: list[dict]) 
 
 
 def run_agent(ctx: AgentContext, scope: Scope, conversation: list[dict]) -> AgentResult:
-    """Classify the latest user turn and dispatch to the matching tier's loop.
+    """Classify the latest turn, dispatch to the matching loop.
 
-    Falls back to tier2 if tier1 was selected but no Gemini key is configured,
-    so the app still works with only ANTHROPIC_API_KEY set (with a note in
-    the result so the UI/demo can be honest about why it didn't use Gemini).
+    No GEMINI_API_KEY? Falls back to tier2 instead of erroring, with a note
+    in the result so the UI can say why Gemini wasn't used.
     """
     last_user_message = next((t["content"] for t in reversed(conversation) if t["role"] == "user"), "")
     tier = routing.classify_tier(last_user_message)

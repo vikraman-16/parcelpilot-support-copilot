@@ -1,13 +1,11 @@
-"""Deterministic calculations against a single order, using ONLY the default
-Cancellation & Service Credit SOP (03_Cancellation_and_Service_Credit_SOP_v4).
+"""Math against a single order, default SOP only
+(03_Cancellation_and_Service_Credit_SOP_v4).
 
-These functions deliberately know nothing about customer-specific contract
-overrides (e.g. Northstar's fee waiver, LumenWorks' replaced credit clause).
-That's intentional: the agent is expected to call
-`search_policies_and_contracts` for the order's account and reconcile the
-default math here against any override before answering. Splitting the tool
-boundary this way is what forces the multi-step reasoning the assessment asks
-for, instead of baking the whole decision into one opaque function.
+None of this knows about contract overrides -- not Northstar's fee waiver,
+not LumenWorks' replaced credit clause, nothing. That's the point: the agent
+has to go call search_policies_and_contracts and reconcile the two itself
+before it can answer. One opaque function that "just knows the right
+number" would skip exactly the reasoning step the assessment is testing for.
 """
 from __future__ import annotations
 

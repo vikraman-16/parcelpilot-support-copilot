@@ -1,27 +1,23 @@
-"""Problem 1 (Proactive Issue Detection): rule-based scan over the loaded
-tickets/orders, run fresh on each request (the dataset is tiny -- no caching
-needed). Deliberately NOT another LLM call: deterministic, free, and easy to
-unit test. See ARCHITECTURE.md for the trade-off discussion.
+"""Proactive Issue Detection (assessment's Problem 1). Rule-based scan over
+tickets/orders, run fresh per request -- dataset's tiny, no need to cache.
+No LLM call here on purpose: deterministic, free, and I can actually write a
+test that pins the output. Trade-off discussion is in ARCHITECTURE.md.
 
-Three signal families, each grounded in the supplied documents:
-  1. SLA breach/near-breach on open tickets, using the same source-precedence
-     idea as the chat agent (contract override first, else the current
-     Support Policy v3 default by plan).
-  2. Known-issue clustering: tickets whose text matches a current KI from the
-     Product Operations Guide, grouped by account (recurring vs. cross-account).
-  3. Proactive credit candidates: orders that are service-credit-eligible under
-     the default SOP (calculations.calculate_service_credit) but have no
-     matching open/closed ticket on that account discussing the delay -- i.e.
-     the customer hasn't complained yet but may be owed a credit.
+Three signal types:
+  1. SLA breach/near-breach on open tickets -- same precedence idea as the
+     chat agent (contract override first, else the Support Policy v3 default).
+  2. Known-issue clustering -- tickets matching a current KI from the Product
+     Operations Guide, grouped to show recurring-on-one-account vs. spreading.
+  3. Proactive credit candidates -- orders that look service-credit-eligible
+     under the default SOP but have no ticket on that account mentioning the
+     delay. Customer hasn't complained yet; might still be owed something.
 
-SLA-target resolution note: contract overrides here are a small structured
-table (`CONTRACT_SLA_MINUTES`) transcribed from the two supplied agreements,
-not re-parsed from PDF prose on every request -- a deliberate simplification
-for a fast, testable dashboard. A production version would resolve targets
-through the same retrieval-backed path the chat agent uses, or from an
-ops-maintained SLA table instead of scraping contract text. "Business
-hours/days" are treated as flat elapsed time for this demo (no business
-calendar) -- also called out in ARCHITECTURE.md.
+Note on SLA targets: the contract overrides here are just a small hardcoded
+table (`CONTRACT_SLA_MINUTES`) copied from the two agreements, not re-parsed
+from the PDFs on every request. Keeps the dashboard fast and testable. A real
+version would resolve targets through the same retrieval path the chat agent
+uses, or from an ops-maintained table. "Business hours/days" are also just
+flat elapsed time here, no calendar -- same caveat, also in ARCHITECTURE.md.
 """
 from __future__ import annotations
 

@@ -1,22 +1,14 @@
-"""Two-tier model routing: classify each incoming chat turn as tier1 (simple,
-read-only -- routed to Gemini Flash-Lite) or tier2 (routed to Claude) BEFORE
-any model is called, per account/order/ticket lookups, calculations, or
-actions.
+"""Picks tier1 (Gemini) vs tier2 (Claude) before any model runs.
 
-Deterministic keyword/pattern heuristic rather than an LLM classification
-call -- consistent with the rest of this codebase's bias toward cheap,
-testable rules where one is good enough (see retrieval.py's BM25 choice and
-signals.py's rule-based detection). It also means classification costs
-nothing and never itself becomes a source of nondeterminism to debug.
+Plain keyword/pattern matching, not another model call. Same bias as the
+rest of this codebase toward cheap rules over LLM calls when a rule is good
+enough (BM25 in retrieval.py, the rule-based signals.py). Free, and there's
+nothing nondeterministic left to debug.
 
-The heuristic is deliberately conservative: it only routes to tier1 when it
-finds NO signal that the turn needs a calculation, a state-changing action,
-or reasoning over a specific order/ticket/contract. Anything ambiguous falls
-through to tier2 (Claude), which has the full tool set and is the safer
-default for financial or access-control-sensitive answers. Tier1 only ever
-gets read-only document-search and structured-lookup tools (see
-tools/definitions.py TIER1_TOOLS) -- so even a misrouted turn can't reach a
-calculation or action tool it shouldn't have.
+Errs toward tier2 -- anything that isn't clearly a plain lookup falls
+through to Claude. Doesn't matter much either way, honestly, since tier1
+never gets calculation or action tools regardless (tools/definitions.py,
+TIER1_TOOLS), so a misrouted turn still can't do anything it shouldn't.
 """
 from __future__ import annotations
 

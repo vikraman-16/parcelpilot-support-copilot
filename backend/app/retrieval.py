@@ -1,12 +1,12 @@
-"""BM25 keyword search over the chunked document corpus, with an authority-tier
-bias so a signed contract wins over the current policy which wins over product
-docs, and a deprecated document is heavily penalised (but never hidden — the
-agent can still surface it if a user explicitly asks about old policy).
+"""BM25 search over the chunked docs, plus a scoring bonus/penalty by
+authority tier: contract beats current policy beats product docs, and a
+deprecated doc gets buried (not deleted -- someone can still ask about old
+policy and get it back).
 
-BM25 rather than embeddings: the corpus is six short documents, so a lexical
-index is enough to find the right section reliably, avoids an embeddings API
-dependency/cost, and keeps ranking behaviour easy to unit test. See
-ARCHITECTURE.md for the trade-off note.
+Went with BM25 over embeddings mostly because six documents doesn't need
+anything fancier, and I'd rather have ranking behaviour I can pin down in a
+test than debug a vector store for a corpus this small. Trade-off note is in
+ARCHITECTURE.md if the reasoning matters more than the conclusion.
 """
 from __future__ import annotations
 

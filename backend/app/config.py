@@ -1,9 +1,9 @@
-"""Central configuration: paths, snapshot time, model settings.
+"""Paths, model settings, and the frozen "now".
 
-The dataset snapshot time is read from the workbook's README sheet at load time
-(see ingestion/structured.py) and cached here so every tool/calculation uses the
-same "now" instead of the real wall clock, per the assessment's instruction to
-treat the snapshot time as the reference time for all time-based questions.
+Snapshot time gets read out of the workbook's README sheet at load
+(ingestion/structured.py) and cached here. Everything time-based uses this
+instead of the real clock -- the assessment wants the dataset snapshot
+treated as "now", not whenever the server happens to run.
 """
 from __future__ import annotations
 

@@ -1,11 +1,10 @@
-"""Loads the ParcelPilot workbook (accounts/orders/tickets/README) into pandas
-DataFrames at startup, and exposes scoped query helpers.
+"""Loads the workbook into pandas at startup, exposes scoped query helpers.
 
-Access control lives here, not in the model prompt: every lookup function takes an
-explicit `scope` (list of allowed account_ids, or None for unrestricted) and filters
-before returning anything. Tool wrappers in app/tools/structured_lookup.py always
-pass the caller's real resolved scope, so a request for an out-of-scope account_id
-comes back empty/denied no matter what the model asks for.
+This is where access control actually lives, not the prompt. Every lookup
+takes a `scope` (allowed account_ids, or None for unrestricted) and filters
+before it hands anything back. structured_lookup.py always passes the
+caller's real scope in, so an out-of-scope account_id gets denied no matter
+what the model tries to ask for.
 """
 from __future__ import annotations
 

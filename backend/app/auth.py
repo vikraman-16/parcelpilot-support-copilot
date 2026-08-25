@@ -1,12 +1,8 @@
-"""Mock authentication for the internal support/ops chatbot.
-
-A real deployment would sit behind ParcelPilot's SSO and issue a verified
-session; here the frontend's user picker sends an `X-User-Id` header and this
-module resolves it into a `Scope` the rest of the app trusts. The important
-property to preserve if this were ever wired to real auth: the *resolution*
-step (header/token -> scope) is the only thing that would change — every
-downstream tool already takes a `Scope` object and enforces it, so callers
-can't widen their own access by asking nicely.
+"""Mock auth. Real deployment would sit behind ParcelPilot's SSO instead --
+the frontend's user picker just sends an `X-User-Id` header, and this module
+turns it into a `Scope` everything else trusts. If this ever gets wired to
+real auth, only the resolution step here changes; every tool downstream
+already enforces whatever `Scope` it's handed, so nothing else has to move.
 """
 from __future__ import annotations
 
