@@ -1,6 +1,9 @@
 """The two-tier agent. Tier1 (Gemini Flash-Lite) gets doc-search and
-structured-lookup tools only. Tier2 (Claude) gets all 12. routing.py decides
-which tier a turn gets before either model is touched.
+structured-lookup tools only. Tier2 gets all 12, and can run on either
+provider -- Claude if config.TIER2_PROVIDER="claude" and there's an active
+Anthropic balance, Gemini otherwise (the default; a stronger flash model,
+not the lite one). routing.py decides which tier a turn gets before either
+model is touched; config.py decides which provider tier2 actually calls.
 
 Both loops here are hand-rolled -- not the Anthropic tool runner, not
 google-genai's auto function calling. Every call needs the caller's Scope
@@ -10,11 +13,13 @@ Simpler to just write the loop than fight a generic wrapper into doing that.
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
 import anthropic
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 
 from . import config, routing
@@ -251,6 +256,26 @@ def _run_claude_loop(ctx: AgentContext, scope: Scope, conversation: list[dict]) 
     )
 
 
+def _gemini_generate_with_retry(client: genai.Client, *, model: str, contents, config_: "genai_types.GenerateContentConfig"):
+    """The free tier throws transient 'high demand' ServerErrors and 429s
+    under normal use, not just under abuse -- retry a few times with
+    backoff before giving up, so a flaky moment doesn't fail the whole turn."""
+    delay = 2.0
+    last_exc: Exception | None = None
+    for attempt in range(4):
+        try:
+            return client.models.generate_content(model=model, contents=contents, config=config_)
+        except (genai_errors.ServerError, genai_errors.ClientError) as exc:
+            status = getattr(exc, "status", None) or getattr(exc, "code", None)
+            if isinstance(exc, genai_errors.ClientError) and status not in (429, "RESOURCE_EXHAUSTED"):
+                raise
+            last_exc = exc
+            if attempt < 3:
+                time.sleep(delay)
+                delay *= 2
+    raise last_exc
+
+
 def _tool_to_gemini_declaration(tool: dict) -> "genai_types.FunctionDeclaration":
     return genai_types.FunctionDeclaration(
         name=tool["name"],
@@ -259,13 +284,25 @@ def _tool_to_gemini_declaration(tool: dict) -> "genai_types.FunctionDeclaration"
     )
 
 
-def _run_gemini_loop(ctx: AgentContext, scope: Scope, conversation: list[dict]) -> AgentResult:
-    client = genai.Client(api_key=config.GEMINI_API_KEY)
-    system_prompt = _format_prompt(TIER1_SYSTEM_PROMPT_TEMPLATE, scope)
+def _run_gemini_loop(
+    ctx: AgentContext,
+    scope: Scope,
+    conversation: list[dict],
+    *,
+    api_key: str,
+    model: str,
+    tools: list[dict],
+    system_prompt_template: str,
+    tier: str,
+) -> AgentResult:
+    """Shared loop for both tiers when they're running on Gemini -- only the
+    key/model/toolset/prompt differ between tier1 and tier2 here."""
+    client = genai.Client(api_key=api_key)
+    system_prompt = _format_prompt(system_prompt_template, scope)
 
     gen_config = genai_types.GenerateContentConfig(
         system_instruction=system_prompt,
-        tools=[genai_types.Tool(function_declarations=[_tool_to_gemini_declaration(t) for t in TIER1_TOOLS])],
+        tools=[genai_types.Tool(function_declarations=[_tool_to_gemini_declaration(t) for t in tools])],
         automatic_function_calling=genai_types.AutomaticFunctionCallingConfig(disable=True),
     )
 
@@ -275,14 +312,14 @@ def _run_gemini_loop(ctx: AgentContext, scope: Scope, conversation: list[dict]) 
         contents.append(genai_types.Content(role=role, parts=[genai_types.Part.from_text(text=turn["content"])]))
 
     trace: list[TraceStep] = []
-    pending_actions: list[dict] = []  # tier1 never proposes actions -- no action tools are offered
+    pending_actions: list[dict] = []
 
     for _ in range(config.MAX_TOOL_LOOP_ITERATIONS):
-        response = client.models.generate_content(model=config.GEMINI_MODEL, contents=contents, config=gen_config)
+        response = _gemini_generate_with_retry(client, model=model, contents=contents, config_=gen_config)
         calls = response.function_calls
 
         if not calls:
-            return AgentResult(reply=response.text or "", trace=trace, pending_actions=pending_actions, tier="tier1", model=config.GEMINI_MODEL)
+            return AgentResult(reply=response.text or "", trace=trace, pending_actions=pending_actions, tier=tier, model=model)
 
         contents.append(response.candidates[0].content)
 
@@ -296,6 +333,10 @@ def _run_gemini_loop(ctx: AgentContext, scope: Scope, conversation: list[dict]) 
 
             safe_result = to_json_safe(result)
             trace.append(TraceStep(tool=call.name, input=tool_input, result_summary=_summarize(safe_result)))
+
+            if isinstance(safe_result, dict) and safe_result.get("status") == "awaiting_confirmation":
+                pending_actions.append({**safe_result, "action_type": call.name, "input": tool_input})
+
             response_parts.append(genai_types.Part.from_function_response(name=call.name, response={"result": safe_result}))
 
         contents.append(genai_types.Content(role="user", parts=response_parts))
@@ -304,25 +345,44 @@ def _run_gemini_loop(ctx: AgentContext, scope: Scope, conversation: list[dict]) 
         reply="I reached my tool-call limit for this turn without a final answer -- please rephrase or narrow the question.",
         trace=trace,
         pending_actions=pending_actions,
-        tier="tier1",
-        model=config.GEMINI_MODEL,
+        tier=tier,
+        model=model,
     )
 
 
 def run_agent(ctx: AgentContext, scope: Scope, conversation: list[dict]) -> AgentResult:
-    """Classify the latest turn, dispatch to the matching loop.
+    """Classify the latest turn, dispatch to the matching tier's loop.
 
-    No GEMINI_API_KEY? Falls back to tier2 instead of erroring, with a note
-    in the result so the UI can say why Gemini wasn't used.
+    Tier1 is always Gemini Flash-Lite. Tier2 defaults to Gemini too
+    (config.TIER2_PROVIDER="gemini") -- set it to "claude" to use Claude
+    instead, provided ANTHROPIC_API_KEY has an active balance. Both loops
+    share the same _dispatch table, so switching provider doesn't change
+    what any tool actually does, only which model is calling them.
     """
     last_user_message = next((t["content"] for t in reversed(conversation) if t["role"] == "user"), "")
     tier = routing.classify_tier(last_user_message)
 
-    if tier == "tier1" and not config.GEMINI_API_KEY:
-        result = _run_claude_loop(ctx, scope, conversation)
-        result.routing_note = "Classified as tier1 but GEMINI_API_KEY is not set -- used tier2 (Claude) instead."
-        return result
-
     if tier == "tier1":
-        return _run_gemini_loop(ctx, scope, conversation)
+        if not config.GEMINI_API_KEY:
+            result = _run_claude_loop(ctx, scope, conversation)
+            result.routing_note = "Classified as tier1 but GEMINI_API_KEY is not set -- used tier2 (Claude) instead."
+            return result
+        return _run_gemini_loop(
+            ctx, scope, conversation,
+            api_key=config.GEMINI_API_KEY, model=config.GEMINI_MODEL,
+            tools=TIER1_TOOLS, system_prompt_template=TIER1_SYSTEM_PROMPT_TEMPLATE, tier="tier1",
+        )
+
+    # tier2
+    if config.TIER2_PROVIDER == "claude" and config.ANTHROPIC_API_KEY:
+        return _run_claude_loop(ctx, scope, conversation)
+    if config.GEMINI_API_KEY_TIER2:
+        result = _run_gemini_loop(
+            ctx, scope, conversation,
+            api_key=config.GEMINI_API_KEY_TIER2, model=config.GEMINI_TIER2_MODEL,
+            tools=TOOLS, system_prompt_template=TIER2_SYSTEM_PROMPT_TEMPLATE, tier="tier2",
+        )
+        if config.TIER2_PROVIDER == "claude":
+            result.routing_note = "TIER2_PROVIDER is 'claude' but ANTHROPIC_API_KEY is unset -- used Gemini instead."
+        return result
     return _run_claude_loop(ctx, scope, conversation)

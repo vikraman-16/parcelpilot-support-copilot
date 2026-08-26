@@ -28,10 +28,17 @@ ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 # cheaper/faster runs during development.
 CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-opus-5")
 
-# Tier-1 (simple, read-only queries) routes to Gemini Flash-Lite instead of
-# Claude -- see routing.py for the classifier and agent.py for the two loops.
+# Tier1 (simple, read-only queries) always runs on Gemini Flash-Lite.
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
+
+# Tier2 provider is configurable: "claude" (needs ANTHROPIC_API_KEY with an
+# active balance) or "gemini" (default -- no billing dependency). Separate
+# key/model so tier2 doesn't share tier1's quota; falls back to the tier1
+# Gemini key if a dedicated one isn't set. See agent.py::run_agent.
+TIER2_PROVIDER = os.environ.get("TIER2_PROVIDER", "gemini")
+GEMINI_API_KEY_TIER2 = os.environ.get("GEMINI_API_KEY_TIER2", "") or GEMINI_API_KEY
+GEMINI_TIER2_MODEL = os.environ.get("GEMINI_TIER2_MODEL", "gemini-3.5-flash")
 
 IST = ZoneInfo("Asia/Kolkata")
 
