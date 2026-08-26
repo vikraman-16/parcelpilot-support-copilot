@@ -10,9 +10,13 @@ There are two tiers, and the split happens before any model gets called
 structured-lookup tools. No calculation tools, no action tools, they're just not in its
 toolset at all.
 
-**Tier2 runs on Claude** for anything referencing a specific order or ticket ID, a
+**Tier2 gets the full 12 tools** for anything referencing a specific order or ticket ID, a
 calculation (fee, credit, refund, cancellation), an action (escalate, update, create,
-notify), or a judgment call that needs contract/SLA context. It gets the full 12 tools.
+notify), or a judgment call that needs contract/SLA context. Which model actually runs it
+is a config switch, not hardcoded — `TIER2_PROVIDER=claude` (needs `ANTHROPIC_API_KEY`
+with an active balance) or `TIER2_PROVIDER=gemini`, the default, on a stronger flash model
+than tier1's. Both loops share the exact same `_dispatch` table underneath, so the
+provider switch changes which model is reasoning, not what any tool actually does.
 
 The classifier itself (`routing.classify_tier`) is a plain keyword/pattern check, not
 another model call. That fits the rest of the codebase pretty well: I lean on cheap,
@@ -24,13 +28,14 @@ to tier2 quietly instead of erroring out. Tier1's toolset being a hard subset ma
 the same reason the calculators don't know about contracts (see below): the routing
 decision is where access actually gets withheld, not a prompt telling a model to behave.
 
-Both tiers run their own manual loop (`_run_claude_loop`, `_run_gemini_loop`, both in
+Both providers run their own manual loop (`_run_claude_loop`, `_run_gemini_loop`, both in
 `agent.py`) instead of either SDK's built-in tool-runner helper. Reason: every tool call
 needs the caller's access-control scope threaded through it, and the three action tools
 have to stop short of actually executing. Both of those are much easier to guarantee by
-hand than to bolt onto a generic typed-tool wrapper. The two loops share one dispatch
-table and the same tool implementations underneath — only the request/response shapes
-differ between the Anthropic and google-genai SDKs.
+hand than to bolt onto a generic typed-tool wrapper. The Gemini loop is parametrized (key,
+model, tools, prompt) so tier1 and tier2 share the exact same function when tier2 is on
+Gemini — only the request/response shapes differ between the Anthropic and google-genai
+SDKs, not the control flow.
 
 The loop itself, either provider: send the conversation and tool schemas, and if the model
 wants a tool, run every call from that turn through `_dispatch`, feed all the results back

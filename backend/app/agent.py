@@ -257,20 +257,24 @@ def _run_claude_loop(ctx: AgentContext, scope: Scope, conversation: list[dict]) 
 
 
 def _gemini_generate_with_retry(client: genai.Client, *, model: str, contents, config_: "genai_types.GenerateContentConfig"):
-    """The free tier throws transient 'high demand' ServerErrors and 429s
-    under normal use, not just under abuse -- retry a few times with
-    backoff before giving up, so a flaky moment doesn't fail the whole turn."""
-    delay = 2.0
+    """Retry a few times, short backoff, but ONLY on ServerError (5xx --
+    genuinely transient overload, a couple seconds usually clears it).
+
+    Deliberately does NOT retry on 429/RESOURCE_EXHAUSTED: the free tier's
+    real reset window is whatever the error reports (seconds to a full
+    minute), far longer than a short backoff covers, and retrying anyway
+    just burns more of the same per-minute quota and pushes the reset window
+    out further -- makes the outage worse, not better. Fail fast instead and
+    let the caller decide whether to wait and resend.
+    """
+    delay = 1.5
     last_exc: Exception | None = None
-    for attempt in range(4):
+    for attempt in range(3):
         try:
             return client.models.generate_content(model=model, contents=contents, config=config_)
-        except (genai_errors.ServerError, genai_errors.ClientError) as exc:
-            status = getattr(exc, "status", None) or getattr(exc, "code", None)
-            if isinstance(exc, genai_errors.ClientError) and status not in (429, "RESOURCE_EXHAUSTED"):
-                raise
+        except genai_errors.ServerError as exc:
             last_exc = exc
-            if attempt < 3:
+            if attempt < 2:
                 time.sleep(delay)
                 delay *= 2
     raise last_exc

@@ -14,10 +14,10 @@ to build beyond the minimum, what I skipped, why) is in [PRODUCT.md](PRODUCT.md)
 
 ## Setup
 
-You'll need Python 3.11+, an [Anthropic API key](https://console.anthropic.com/), and
-optionally a [Gemini API key](https://aistudio.google.com/apikey) for the tier1 routing
-(more on that below). No Gemini key? Everything still works, it just sends every message
-to Claude instead of splitting simple ones off to a cheaper model.
+You'll need Python 3.11+ and a [Gemini API key](https://aistudio.google.com/apikey) —
+both tiers run on Gemini by default (see "Two-tier routing" below). An
+[Anthropic API key](https://console.anthropic.com/) is optional, only needed if you set
+`TIER2_PROVIDER=claude` and have an active balance.
 
 ```bash
 cd parcelpilot-support-copilot
@@ -74,12 +74,20 @@ frontend/                plain HTML/JS/CSS — chat + Signals dashboard, no buil
 ## Two-tier routing
 
 Every message gets classified before any model runs (`backend/app/routing.py`). Plain
-lookups like "what's the P1 SLA for Enterprise?" go to Gemini Flash-Lite, which only has
-read-only tools. Anything that touches a specific order/ticket, does a calculation, takes
-an action, or needs a contract judgment call goes to Claude with the full toolset. Each
-reply in the UI is tagged with which tier and model actually answered it. Full reasoning
-for why it's split this way (rather than, say, letting Gemini try everything and escalate
-on low confidence) is in ARCHITECTURE.md.
+lookups like "what's the P1 SLA for Enterprise?" go to tier1 (Gemini Flash-Lite), which
+only has read-only tools. Anything that touches a specific order/ticket, does a
+calculation, takes an action, or needs a contract judgment call goes to tier2 with the
+full toolset. Each reply in the UI is tagged with which tier and model actually answered
+it. Full reasoning for why it's split this way (rather than, say, letting tier1 try
+everything and escalate on low confidence) is in ARCHITECTURE.md.
+
+Tier2's provider is a config switch, not hardcoded: `TIER2_PROVIDER=gemini` (the default,
+and what's deployed) or `TIER2_PROVIDER=claude` if `ANTHROPIC_API_KEY` has an active
+balance. Both loops share the same tool dispatch table, so switching provider changes
+nothing about what a tool does — only which model is calling it. Gemini's free tier caps
+requests per minute per model (currently 20/min on `gemini-3.5-flash`), and one tier2 turn
+can use several calls in a row — fine for normal back-and-forth use, but don't fire off a
+burst of complex questions within a few seconds of each other.
 
 ## Mock users
 
