@@ -6,6 +6,9 @@ bot reasons over policies, SOPs, and customer contracts to answer, with tool-cal
 access control, and confirmation gates on anything that changes data. There's also a
 proactive "Signals" tab that flags SLA breaches and other issues without being asked.
 
+**Live:** https://parcelpilot-support-copilot-lki5.onrender.com (free tier, spins down
+after 15 min idle — first request after a while can take 30-60s to wake back up)
+
 Design write-up is in [ARCHITECTURE.md](ARCHITECTURE.md). Product reasoning (what I chose
 to build beyond the minimum, what I skipped, why) is in [PRODUCT.md](PRODUCT.md).
 
