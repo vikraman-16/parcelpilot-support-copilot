@@ -6,3 +6,4 @@ data/actions_log.jsonl
 .venv/
 venv/
 node_modules/
+video_script.md

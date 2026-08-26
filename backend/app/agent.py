@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import anthropic
+import groq
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types as genai_types
@@ -354,14 +355,112 @@ def _run_gemini_loop(
     )
 
 
+def _groq_generate_with_retry(client: "groq.Groq", **kwargs):
+    """Same reasoning as _gemini_generate_with_retry: retry transient 5xx
+    with backoff, fail fast on RateLimitError rather than burn more of the
+    same per-minute budget chasing it."""
+    delay = 1.5
+    last_exc: Exception | None = None
+    for attempt in range(3):
+        try:
+            return client.chat.completions.create(**kwargs)
+        except groq.InternalServerError as exc:
+            last_exc = exc
+            if attempt < 2:
+                time.sleep(delay)
+                delay *= 2
+    raise last_exc
+
+
+def _tool_to_groq_schema(tool: dict) -> dict:
+    return {
+        "type": "function",
+        "function": {
+            "name": tool["name"],
+            "description": tool["description"],
+            "parameters": tool["input_schema"],
+        },
+    }
+
+
+def _run_groq_loop(
+    ctx: AgentContext,
+    scope: Scope,
+    conversation: list[dict],
+    *,
+    api_key: str,
+    model: str,
+    tools: list[dict],
+    system_prompt_template: str,
+    tier: str,
+) -> AgentResult:
+    """Groq's chat.completions API is OpenAI-shaped: tool_calls come back on
+    the assistant message, and each result goes back as its own
+    role="tool" message keyed by tool_call_id -- different wire format from
+    both Claude and Gemini, same overall dance."""
+    client = groq.Groq(api_key=api_key)
+    system_prompt = _format_prompt(system_prompt_template, scope)
+    groq_tools = [_tool_to_groq_schema(t) for t in tools]
+
+    messages: list[dict] = [{"role": "system", "content": system_prompt}]
+    messages.extend({"role": t["role"], "content": t["content"]} for t in conversation)
+
+    trace: list[TraceStep] = []
+    pending_actions: list[dict] = []
+
+    for _ in range(config.MAX_TOOL_LOOP_ITERATIONS):
+        response = _groq_generate_with_retry(client, model=model, messages=messages, tools=groq_tools)
+        message = response.choices[0].message
+
+        if not message.tool_calls:
+            return AgentResult(reply=message.content or "", trace=trace, pending_actions=pending_actions, tier=tier, model=model)
+
+        messages.append(
+            {
+                "role": "assistant",
+                "content": message.content,
+                "tool_calls": [
+                    {"id": tc.id, "type": "function", "function": {"name": tc.function.name, "arguments": tc.function.arguments}}
+                    for tc in message.tool_calls
+                ],
+            }
+        )
+
+        for tc in message.tool_calls:
+            try:
+                tool_input = json.loads(tc.function.arguments or "{}")
+            except json.JSONDecodeError:
+                tool_input = {}
+            try:
+                result = _dispatch(ctx, scope, tc.function.name, tool_input)
+            except Exception as exc:  # noqa: BLE001
+                result = {"error": "tool_exception", "message": str(exc)}
+
+            safe_result = to_json_safe(result)
+            trace.append(TraceStep(tool=tc.function.name, input=tool_input, result_summary=_summarize(safe_result)))
+
+            if isinstance(safe_result, dict) and safe_result.get("status") == "awaiting_confirmation":
+                pending_actions.append({**safe_result, "action_type": tc.function.name, "input": tool_input})
+
+            messages.append({"role": "tool", "tool_call_id": tc.id, "content": json.dumps(safe_result, default=str)})
+
+    return AgentResult(
+        reply="I reached my tool-call limit for this turn without a final answer -- please rephrase or narrow the question.",
+        trace=trace,
+        pending_actions=pending_actions,
+        tier=tier,
+        model=model,
+    )
+
+
 def run_agent(ctx: AgentContext, scope: Scope, conversation: list[dict]) -> AgentResult:
     """Classify the latest turn, dispatch to the matching tier's loop.
 
-    Tier1 is always Gemini Flash-Lite. Tier2 defaults to Gemini too
-    (config.TIER2_PROVIDER="gemini") -- set it to "claude" to use Claude
-    instead, provided ANTHROPIC_API_KEY has an active balance. Both loops
-    share the same _dispatch table, so switching provider doesn't change
-    what any tool actually does, only which model is calling them.
+    Tier1 is always Gemini Flash-Lite. Tier2's provider is
+    config.TIER2_PROVIDER: "groq" (default -- highest free-tier rate
+    limits), "gemini", or "claude" (needs an active Anthropic balance).
+    Every provider loop shares the same _dispatch table, so switching
+    provider doesn't change what any tool does, only which model calls it.
     """
     last_user_message = next((t["content"] for t in reversed(conversation) if t["role"] == "user"), "")
     tier = routing.classify_tier(last_user_message)
@@ -369,7 +468,7 @@ def run_agent(ctx: AgentContext, scope: Scope, conversation: list[dict]) -> Agen
     if tier == "tier1":
         if not config.GEMINI_API_KEY:
             result = _run_claude_loop(ctx, scope, conversation)
-            result.routing_note = "Classified as tier1 but GEMINI_API_KEY is not set -- used tier2 (Claude) instead."
+            result.routing_note = "Classified as tier1 but GEMINI_API_KEY is not set -- used tier2 provider instead."
             return result
         return _run_gemini_loop(
             ctx, scope, conversation,
@@ -377,16 +476,33 @@ def run_agent(ctx: AgentContext, scope: Scope, conversation: list[dict]) -> Agen
             tools=TIER1_TOOLS, system_prompt_template=TIER1_SYSTEM_PROMPT_TEMPLATE, tier="tier1",
         )
 
-    # tier2
-    if config.TIER2_PROVIDER == "claude" and config.ANTHROPIC_API_KEY:
-        return _run_claude_loop(ctx, scope, conversation)
-    if config.GEMINI_API_KEY_TIER2:
+    # tier2 -- try the configured provider, fall through to whatever's actually available
+    provider = config.TIER2_PROVIDER
+    note = ""
+
+    if provider == "claude" and not config.ANTHROPIC_API_KEY:
+        note = "TIER2_PROVIDER is 'claude' but ANTHROPIC_API_KEY is unset -- fell back."
+        provider = "groq" if config.GROQ_API_KEY else "gemini"
+    if provider == "groq" and not config.GROQ_API_KEY:
+        note = note or "TIER2_PROVIDER is 'groq' but GROQ_API_KEY is unset -- fell back."
+        provider = "gemini" if config.GEMINI_API_KEY_TIER2 else "claude"
+    if provider == "gemini" and not config.GEMINI_API_KEY_TIER2:
+        note = note or "TIER2_PROVIDER is 'gemini' but no Gemini key is configured -- fell back."
+        provider = "claude"
+
+    if provider == "claude":
+        result = _run_claude_loop(ctx, scope, conversation)
+    elif provider == "groq":
+        result = _run_groq_loop(
+            ctx, scope, conversation,
+            api_key=config.GROQ_API_KEY, model=config.GROQ_MODEL,
+            tools=TOOLS, system_prompt_template=TIER2_SYSTEM_PROMPT_TEMPLATE, tier="tier2",
+        )
+    else:
         result = _run_gemini_loop(
             ctx, scope, conversation,
             api_key=config.GEMINI_API_KEY_TIER2, model=config.GEMINI_TIER2_MODEL,
             tools=TOOLS, system_prompt_template=TIER2_SYSTEM_PROMPT_TEMPLATE, tier="tier2",
         )
-        if config.TIER2_PROVIDER == "claude":
-            result.routing_note = "TIER2_PROVIDER is 'claude' but ANTHROPIC_API_KEY is unset -- used Gemini instead."
-        return result
-    return _run_claude_loop(ctx, scope, conversation)
+    result.routing_note = note
+    return result

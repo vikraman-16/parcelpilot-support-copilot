@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 
 import anthropic
+import groq
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -83,6 +84,8 @@ def api_chat(req: ChatRequest, scope: Scope = Depends(require_scope)):
         raise HTTPException(status_code=502, detail=f"Claude API error: {exc.message}") from exc
     except genai_errors.APIError as exc:
         raise HTTPException(status_code=502, detail=f"Gemini API error: {exc.message}") from exc
+    except groq.APIStatusError as exc:
+        raise HTTPException(status_code=502, detail=f"Groq API error: {exc}") from exc
     return ChatResponse(
         reply=result.reply,
         trace=[{"tool": t.tool, "input": to_json_safe(t.input), "result_summary": t.result_summary} for t in result.trace],

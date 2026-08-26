@@ -33,12 +33,15 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
 # Tier2 provider is configurable: "claude" (needs ANTHROPIC_API_KEY with an
-# active balance) or "gemini" (default -- no billing dependency). Separate
-# key/model so tier2 doesn't share tier1's quota; falls back to the tier1
-# Gemini key if a dedicated one isn't set. See agent.py::run_agent.
-TIER2_PROVIDER = os.environ.get("TIER2_PROVIDER", "gemini")
+# active balance), "gemini", or "groq" (default -- Groq's free tier has much
+# higher per-minute rate limits than Gemini's, which matters since one tier2
+# turn can be several sequential tool calls). See agent.py::run_agent.
+TIER2_PROVIDER = os.environ.get("TIER2_PROVIDER", "groq")
 GEMINI_API_KEY_TIER2 = os.environ.get("GEMINI_API_KEY_TIER2", "") or GEMINI_API_KEY
 GEMINI_TIER2_MODEL = os.environ.get("GEMINI_TIER2_MODEL", "gemini-3.5-flash")
+
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
+GROQ_MODEL = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
 
 IST = ZoneInfo("Asia/Kolkata")
 
